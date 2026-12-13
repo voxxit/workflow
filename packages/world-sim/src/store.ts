@@ -47,6 +47,8 @@ import {
   type ResolveData,
   requireEventSlot,
   SPEC_VERSION_SINGLE_ORCHESTRATOR,
+  type StartHook,
+  startHookId,
   type Step,
   type Storage,
   slotToEventId,
@@ -377,7 +379,15 @@ export function createSimStore(options: SimStoreOptions): SimStore {
 
     switch (event.eventType) {
       case 'run_created': {
+        // A `start({ hook })` run owns its start Hook from the moment it
+        // exists: no `hook_created` is written for it, so it is materialized
+        // here, which covers a seeded log too. Deciding whether the run may
+        // take the token is admission, and belongs to the World facade.
+        const startHook = data?.startHook as StartHook | undefined;
         const run = {
+          ...(startHook
+            ? { startHook: { ...startHook, hookId: startHookId(runId) } }
+            : {}),
           runId,
           deploymentId: data?.deploymentId as string,
           workflowName: data?.workflowName as string,
@@ -391,6 +401,24 @@ export function createSimStore(options: SimStoreOptions): SimStore {
           updatedAt: at,
         } as WorkflowRun;
         runs.set(runId, run);
+        if (startHook) {
+          const hookId = startHookId(runId);
+          hooks.set(hookId, {
+            runId,
+            hookId,
+            token: startHook.token,
+            metadata: startHook.metadata,
+            ownerId: 'sim-owner',
+            projectId: 'sim-project',
+            environment: 'sim',
+            createdAt: at,
+            specVersion: event.specVersion,
+            isWebhook: false,
+            isSystem: false,
+            resumeContext: resumeContextFor(run),
+          });
+          tokenOwners.set(startHook.token, hookId);
+        }
         return { run };
       }
 
@@ -722,6 +750,11 @@ export function createSimStore(options: SimStoreOptions): SimStore {
             executionContext: seed.executionContext,
             attributes: seed.attributes,
             encryptionPublicKey: seed.encryptionPublicKey,
+            ...(seed.startHook
+              ? {
+                  startHook: { ...seed.startHook, hookId: startHookId(runId) },
+                }
+              : {}),
           },
         } as Event;
         currentRun = applyEvent(synthetic, now).run;
@@ -858,6 +891,13 @@ export function createSimStore(options: SimStoreOptions): SimStore {
         ? { consumedThrough: params.consumedThrough }
         : {}),
     } as Event;
+
+    if (data.eventType === 'run_created' && data.eventData.startHook) {
+      (event as { eventData: Record<string, unknown> }).eventData = {
+        ...data.eventData,
+        startHook: { ...data.eventData.startHook, hookId: startHookId(runId) },
+      };
+    }
 
     // `run_started`'s eventData is a bootstrap payload for the resilient path
     // above, not log content: the canonical copy lives on `run_created`.

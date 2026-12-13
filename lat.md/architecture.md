@@ -16,6 +16,8 @@ These packages provide the runtime, integrations, backends and example applicati
 - **packages/world**: Core interfaces and types for workflow storage backends (`@workflow/world`)
 - **packages/world-local**: Filesystem-based workflow backend for local development and testing (`@workflow/world-local`)
 - **packages/world-vercel**: Production workflow backend for Vercel platform deployments (`@workflow/world-vercel`)
+- **packages/world-workerd**: Standalone workerd backend reusing the Durable Object World and supplying a prebuilt Worker bundler (`@workflow/world-workerd`)
+- **packages/world-workerd/examples/eve**: Eve tools call two workflows through a separate local workerd service; Eve sessions use a different World.
 - **packages/swc-plugin-workflow**: SWC compiler plugin for workflow transformations
 - **workbench/example**: Basic workflow examples using the CLI (aka "standalone mode")
 - **workbench/nextjs-turbopack**: Workflow examples using the Next.js integration

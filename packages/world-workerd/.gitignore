@@ -1,0 +1,6 @@
+e2e/.workflow/
+examples/eve/.workflow/
+examples/eve/dist/
+examples/eve/.wrangler/
+examples/eve/agent-app/.eve/
+examples/eve/agent-app/.output/

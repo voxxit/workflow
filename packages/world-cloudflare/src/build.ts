@@ -75,7 +75,7 @@ export async function buildCloudflareWorkflows(
     }
     await writeFile(
       path,
-      `${source}\nexport const createFlowRoute = () => workflowEntrypoint(workflowCode);\n`
+      `${source}\nexport const createFlowRoute = (options) => workflowEntrypoint(workflowCode, options);\n`
     );
   }
 

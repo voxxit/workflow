@@ -1,0 +1,23 @@
+{
+  "name": "workflow-eve-example",
+  "main": "dist/worker.mjs",
+  "no_bundle": true,
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "WORKFLOW_VM": "quickjs",
+    "WORKFLOW_COMPRESSION_CODEC": "gzip"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "WORKFLOW_RUNS", "class_name": "RunObject" },
+      { "name": "WORKFLOW_TOKENS", "class_name": "TokenObject" },
+      { "name": "WORKFLOW_STREAMS", "class_name": "StreamObject" }
+    ]
+  },
+  "exports": {
+    "RunObject": { "type": "durable-object", "storage": "sqlite" },
+    "TokenObject": { "type": "durable-object", "storage": "sqlite" },
+    "StreamObject": { "type": "durable-object", "storage": "sqlite" }
+  }
+}

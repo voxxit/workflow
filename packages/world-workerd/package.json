@@ -1,0 +1,38 @@
+{
+  "name": "@workflow/world-workerd",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Workflow World for standalone workerd using Durable Objects",
+  "type": "module",
+  "main": "dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./build": {
+      "types": "./dist/build.d.ts",
+      "default": "./dist/build.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run e2e",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "vitest run e2e"
+  },
+  "dependencies": {
+    "@workflow/world-cloudflare": "workspace:*",
+    "esbuild": "catalog:",
+    "ulid": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@workflow/tsconfig": "workspace:*",
+    "quickjs-wasi": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "workerd": "1.20261209.1",
+    "workflow": "workspace:*"
+  }
+}
