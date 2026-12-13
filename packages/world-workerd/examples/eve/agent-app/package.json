@@ -1,0 +1,28 @@
+{
+  "name": "eve-workerd-example",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#*": "./agent/*",
+    "#evals/*": "./evals/*"
+  },
+  "scripts": {
+    "dev": "eve dev",
+    "build": "eve build",
+    "test": "node ../build.mjs && node --import tsx --test test/*.test.mjs",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "ai": "^7.0.172",
+    "eve": "1.11.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.x",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": "26.x"
+  }
+}

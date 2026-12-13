@@ -21,6 +21,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   EntityConflictError,
+  HookConflictError,
+  START_HOOK_ADMISSION_REJECTED,
   WorkflowRunNotFoundError,
   WorkflowWorldError,
 } from '@workflow/errors';
@@ -36,8 +38,10 @@ import {
   type EventResult,
   encodeSnapshotEnvelope,
   getQueueTopicPrefix,
+  getRunQueueNamespace,
   type InvocationOutcome,
   type InvokeOptions,
+  isStartHookId,
   isTerminalWorkflowRunStatus,
   type MessageId,
   type QueueOptions,
@@ -45,11 +49,15 @@ import {
   requireEventSlot,
   type SnapshotMetadata,
   SPEC_VERSION_CURRENT,
+  START_HOOK_CANDIDATE_MAX_AGE_MS,
+  type StartHook,
+  type StartHookRejectionReason,
+  startHookId,
   type ValidQueueName,
   type WorkflowRun,
 } from '@workflow/world';
 import { createSimStore, type SimStore } from '@workflow/world-sim/store';
-import { monotonicFactory } from 'ulid';
+import { decodeTime, monotonicFactory } from 'ulid';
 import { computeAlarmTarget } from './alarm.js';
 import { call, serve, TOKENS_BINDING } from './rpc.js';
 import {
@@ -86,6 +94,8 @@ const KEY_PREFIX = 'key:';
 const INVOKE_PREFIX = 'inv:';
 const FENCE_PREFIX = 'fence:';
 const SNAPSHOT_PREFIX = 'snap:';
+/** Set once, if this run's `start({ hook })` admission was refused. */
+const START_REFUSAL_KEY = 'start-refusal';
 /** Snapshot chunk size: storage values are capped at 2 MB with their key. */
 const SNAPSHOT_CHUNK_BYTES = 1_900_000;
 
@@ -105,6 +115,34 @@ function debug(...args: unknown[]) {
 
 const eventKey = (slot: number) =>
   `${EVENT_PREFIX}${String(slot).padStart(12, '0')}`;
+
+interface StartRefusal {
+  token: string;
+  conflictingRunId: string;
+}
+
+function startRejected(
+  message: string,
+  reason: StartHookRejectionReason
+): WorkflowWorldError {
+  return new WorkflowWorldError(message, {
+    status: 400,
+    code: START_HOOK_ADMISSION_REJECTED,
+    reason,
+  });
+}
+
+/** Whether a candidate is too old to ever be created. */
+function isExpiredCandidate(runId: string): boolean {
+  let createdAt: number;
+  try {
+    createdAt = decodeTime(runId.slice('wrun_'.length));
+  } catch {
+    // Not a client-minted id, so it carries no age.
+    return false;
+  }
+  return Date.now() - createdAt > START_HOOK_CANDIDATE_MAX_AGE_MS;
+}
 
 /** A wake that carries nothing but the run: any later replay subsumes it. */
 function isPlainWake(message: QueuePayload): boolean {
@@ -141,6 +179,8 @@ export class RunObject extends DurableObject<Record<string, unknown>> {
   #invocations = new Map<string, Promise<InvocationOutcome>>();
   #stepDeliveries = 0;
   #completingWaits = new Set<string>();
+  /** The start Hook of an admission that has not committed yet. */
+  #admitting: string | undefined;
   #alarmAt: number | null | undefined;
   #messageIds = monotonicFactory();
   #flowRoute: FlowRoute | undefined;
@@ -220,6 +260,9 @@ export class RunObject extends DurableObject<Record<string, unknown>> {
    */
   async hookLiveness(hookId: string) {
     return serve(() => {
+      // A candidate that is claiming its start token has no run or log yet,
+      // but must not lose the token to the next claimant in the meantime.
+      if (this.#admitting === hookId) return 'live';
       const run = this.#currentRun();
       const live =
         run !== undefined &&
@@ -355,30 +398,131 @@ export class RunObject extends DurableObject<Record<string, unknown>> {
     debug('events.create', data.eventType, data.correlationId ?? '');
     return this.#writes.run(async () => {
       this.#bindRun(runId);
-      const internal: { externalTokenOwner?: string } = {};
-      if (data.eventType === 'hook_created') {
-        const owner = await this.#claimToken(
-          runId,
-          data.correlationId,
-          data.eventData.token
-        );
-        if (owner) internal.externalTokenOwner = owner;
-      }
-
-      this.#appended = [];
-      let result: EventResult;
       try {
-        result = await this.#store.events.create(runId, data, {
-          ...params,
-          ...internal,
-        } as CreateEventParams);
+        const startHook: StartHook | undefined =
+          data.eventType === 'run_created' || data.eventType === 'run_started'
+            ? data.eventData?.startHook
+            : undefined;
+        if (startHook) {
+          const replay = await this.#admitStartHook(
+            runId,
+            data.eventType,
+            startHook
+          );
+          if (replay) return replay;
+        }
+        return await this.#commit(runId, data, params);
       } finally {
-        this.#persistAppended();
+        this.#admitting = undefined;
       }
-
-      await this.#afterCommit();
-      return this.#withSkippedReport(runId, result, params);
     });
+  }
+
+  async #commit(
+    runId: string,
+    data: any,
+    params?: CreateEventParams
+  ): Promise<EventResult> {
+    if (
+      data.eventType === 'hook_created' &&
+      isStartHookId(runId, data.correlationId)
+    ) {
+      throw new WorkflowWorldError(
+        `world-cloudflare: hook "${data.correlationId}" is the run's start Hook`,
+        { status: 400 }
+      );
+    }
+    const internal: { externalTokenOwner?: string } = {};
+    if (data.eventType === 'hook_created') {
+      const owner = await this.#claimToken(
+        runId,
+        data.correlationId,
+        data.eventData.token
+      );
+      if (owner) internal.externalTokenOwner = owner;
+    }
+
+    this.#appended = [];
+    let result: EventResult;
+    try {
+      result = await this.#store.events.create(runId, data, {
+        ...params,
+        ...internal,
+      } as CreateEventParams);
+    } finally {
+      this.#persistAppended();
+    }
+
+    await this.#afterCommit();
+    return this.#withSkippedReport(runId, result, params);
+  }
+
+  /**
+   * Decide whether this candidate may take its start token (see
+   * `start-hook.ts` in `@workflow/world`). The run's object is its single
+   * writer, so the decision is made once: the run exists, or a refusal is
+   * stored. Returns the answer to a repeated `run_created`; returns nothing
+   * when the write should proceed.
+   */
+  async #admitStartHook(
+    runId: string,
+    eventType: 'run_created' | 'run_started',
+    startHook: StartHook
+  ): Promise<EventResult | undefined> {
+    if (startHook.tokenRetentionUntil !== undefined) {
+      throw startRejected(
+        'world-cloudflare does not support Hook retention',
+        'invalid'
+      );
+    }
+    const expired = isExpiredCandidate(runId);
+    const expiredError = () =>
+      startRejected(
+        `Workflow run "${runId}" is too old to be admitted with a start Hook`,
+        'expired'
+      );
+    const run = this.#currentRun();
+    if (run) {
+      if (run.startHook?.token !== startHook.token) {
+        throw startRejected(
+          `Workflow run "${runId}" already exists without this start Hook`,
+          run.startHook ? 'token_mismatch' : 'ordinary_run'
+        );
+      }
+      if (eventType === 'run_started') return undefined;
+      if (expired) throw expiredError();
+      return { run, event: this.#log[0] } as EventResult;
+    }
+
+    const kv = this.ctx.storage.kv;
+    const refusal = kv.get<StartRefusal>(START_REFUSAL_KEY);
+    if (expired && (eventType === 'run_created' || !refusal)) {
+      throw expiredError();
+    }
+    if (refusal) {
+      if (refusal.token !== startHook.token) {
+        throw startRejected(
+          `Workflow run "${runId}" was already decided for a different start Hook token`,
+          'token_mismatch'
+        );
+      }
+      throw new HookConflictError(refusal.token, refusal.conflictingRunId);
+    }
+
+    this.#admitting = startHookId(runId);
+    const owner = await this.#claimToken(
+      runId,
+      this.#admitting,
+      startHook.token
+    );
+    if (owner) {
+      kv.put<StartRefusal>(START_REFUSAL_KEY, {
+        token: startHook.token,
+        conflictingRunId: owner,
+      });
+      throw new HookConflictError(startHook.token, owner);
+    }
+    return undefined;
   }
 
   /**
@@ -825,8 +969,11 @@ export class RunObject extends DurableObject<Record<string, unknown>> {
     else await this.ctx.storage.setAlarm(target);
   }
 
-  #queueName(run: Pick<WorkflowRun, 'workflowName'>): ValidQueueName {
-    return `${getQueueTopicPrefix('workflow')}${run.workflowName}` as ValidQueueName;
+  #queueName(
+    run: Pick<WorkflowRun, 'workflowName' | 'executionContext'>
+  ): ValidQueueName {
+    const namespace = getRunQueueNamespace(run.executionContext);
+    return `${getQueueTopicPrefix('workflow', namespace)}${run.workflowName}` as ValidQueueName;
   }
 
   // ---------------------------------------------------------------------------

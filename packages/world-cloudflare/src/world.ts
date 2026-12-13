@@ -196,6 +196,9 @@ export function createCloudflareWorld(): World {
       // At most one runner per run: every ordinary delivery for a run is
       // executed by that run's Durable Object, one at a time. See run-object.ts.
       invoke: true,
+      // `start({ hook })` is admitted by the run's object, with the token
+      // decided by its token object. Hook retention is not supported.
+      atomicStartHook: { active: true },
     },
 
     getEncryptionKeyForRun:
@@ -214,6 +217,9 @@ export function createCloudflareWorld(): World {
       return getRuntimeConfig().deploymentId;
     },
 
+    // Deliveries never cross HTTP: `createQueueHandler` only accepts
+    // in-isolate tokens registered in `runtime.ts`.
+    queueAuthMode: 'skip',
     createQueueHandler,
 
     async queue(queueName, message, opts) {
